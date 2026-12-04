@@ -94,28 +94,8 @@ async def lifespan(app: FastAPI):
         trim_memory()
         startup_tracker.checkpoint("baseline_ready")
 
-    async def guest_cleanup_loop():
-        import asyncio
-        while True:
-            try:
-                await asyncio.sleep(3600)  # Check every hour
-                from app.services.db_service import db_service
-                from app.utils.memory import trim_memory, log_memory_checkpoint
-                snap_before = log_memory_checkpoint("guest_cleanup:start")
-                await db_service.cleanup_old_guest_documents(hours=24)
-                trim_memory()
-                log_memory_checkpoint("guest_cleanup:done", delta_from=snap_before)
-            except asyncio.CancelledError:
-                break
-            except Exception as e:
-                logger.error(f"Guest cleanup loop error: {e}")
-
-    import asyncio
-    cleanup_task = asyncio.create_task(guest_cleanup_loop())
-    
     logger.info("RAGraph backend ready")
     yield
-    cleanup_task.cancel()
     try:
         from app.core.ingestion.liteparse_parser import shutdown as _liteparse_shutdown
         _liteparse_shutdown()

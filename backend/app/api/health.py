@@ -32,16 +32,12 @@ async def health_check():
     except Exception as e:
         services["redis"] = {"status": "error", "detail": str(e)}
 
-    # PostgreSQL status — degraded if not connected, matches lifespan fix
-    try:
-        if db_service.is_connected and db_service._pool:
-            async with db_service._pool.acquire() as conn:
-                await conn.fetchval("SELECT 1")
-            services["postgres"] = {"status": "ok"}
-        else:
-            services["postgres"] = {"status": "not_connected", "detail": "PostgreSQL not connected — app running in degraded mode"}
-    except Exception as e:
-        services["postgres"] = {"status": "error", "detail": str(e)}
+    # PostgreSQL status — check connection flag without acquiring a pool connection
+    # or running SELECT 1, so health checks do not wake up Neon DB.
+    if db_service.is_connected and db_service._pool:
+        services["postgres"] = {"status": "ok"}
+    else:
+        services["postgres"] = {"status": "not_connected", "detail": "PostgreSQL not connected — app running in degraded mode"}
 
     services["llm"] = {
         "openai": "configured" if settings.openai_api_key else "missing",
