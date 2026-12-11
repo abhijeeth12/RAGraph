@@ -133,8 +133,8 @@ class DBService:
 
         if requires_ssl:
             ctx = ssl.create_default_context()
-            ctx.check_hostname = True
-            ctx.verify_mode = ssl.CERT_REQUIRED
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
             kwargs["ssl"] = ctx
 
         # Strip libpq-specific query parameters unsupported by asyncpg DSN parser
