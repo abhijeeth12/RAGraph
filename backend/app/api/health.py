@@ -119,6 +119,16 @@ async def ping():
     return {"pong": True, "ts": datetime.now(UTC).isoformat()}
 
 
+@router.get("/keepalive-db")
+async def keepalive_db():
+    if not db_service.is_connected or not db_service._pool:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=503, detail="Database not connected")
+    async with db_service._pool.acquire() as conn:
+        await conn.fetchval("SELECT 1")
+    return {"status": "supabase_awake"}
+
+
 @router.get("/health/memory")
 async def memory_diagnostics():
     """
