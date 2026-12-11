@@ -1,3 +1,4 @@
+import time
 from fastapi import APIRouter
 from datetime import datetime, UTC
 from app.services.qdrant_service import qdrant_service
@@ -6,6 +7,9 @@ from app.services.db_service import db_service
 from app.config import settings
 
 router = APIRouter(prefix="/api", tags=["health"])
+
+THREE_DAYS_SECONDS = 3 * 24 * 60 * 60  # 259,200 seconds
+_last_db_ping = 0.0
 
 
 @router.get("/health")
@@ -32,10 +36,23 @@ async def health_check():
     except Exception as e:
         services["redis"] = {"status": "error", "detail": str(e)}
 
-    # PostgreSQL status — check connection flag without acquiring a pool connection
-    # or running SELECT 1, so health checks do not wake up Neon DB.
+    # PostgreSQL status — ping at most once every 3 days to keep Supabase awake
+    # without waking the DB on every 5-minute health check.
+    global _last_db_ping
+    db_pinged = False
     if db_service.is_connected and db_service._pool:
-        services["postgres"] = {"status": "ok"}
+        now = time.time()
+        if now - _last_db_ping >= THREE_DAYS_SECONDS:
+            try:
+                async with db_service._pool.acquire() as conn:
+                    await conn.fetchval("SELECT 1")
+                _last_db_ping = now
+                db_pinged = True
+                services["postgres"] = {"status": "ok"}
+            except Exception as e:
+                services["postgres"] = {"status": "error", "detail": str(e)}
+        else:
+            services["postgres"] = {"status": "ok"}
     else:
         services["postgres"] = {"status": "not_connected", "detail": "PostgreSQL not connected — app running in degraded mode"}
 
@@ -106,6 +123,7 @@ async def health_check():
 
     return {
         "status": overall,
+        "db_pinged": db_pinged,
         "app": settings.app_name,
         "version": "0.5.0",
         "env": settings.app_env,
@@ -117,16 +135,6 @@ async def health_check():
 @router.get("/health/ping")
 async def ping():
     return {"pong": True, "ts": datetime.now(UTC).isoformat()}
-
-
-@router.get("/keepalive-db")
-async def keepalive_db():
-    if not db_service.is_connected or not db_service._pool:
-        from fastapi import HTTPException
-        raise HTTPException(status_code=503, detail="Database not connected")
-    async with db_service._pool.acquire() as conn:
-        await conn.fetchval("SELECT 1")
-    return {"status": "supabase_awake"}
 
 
 @router.get("/health/memory")
