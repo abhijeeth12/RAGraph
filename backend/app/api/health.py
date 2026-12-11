@@ -80,7 +80,6 @@ async def health_check():
     # In-memory vector cache stats
     try:
         from app.core.retrieval.in_memory_store import _STORE
-        import time
         cache_entries = []
         for owner_id, entry in _STORE._cache.items():
             age_s = round(time.monotonic() - entry.loaded_at, 1)
