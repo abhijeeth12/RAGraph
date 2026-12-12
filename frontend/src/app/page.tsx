@@ -125,7 +125,7 @@ export default function App() {
         }
       } else if (route.view === 'workspace' && route.notebookId) {
         const nbId = route.notebookId
-        if (!currentUser && !authLoading && nbId !== 'nb-tree-rag') {
+        if (!currentUser && !authLoading) {
           setPendingAuthDestination(`notebook/${nbId}`)
           store.setPendingAuthDestination(`notebook/${nbId}`)
           store.setAuthModalOpen(true)
@@ -142,6 +142,19 @@ export default function App() {
         }
         if (currentStoreView !== 'workspace') {
           setAppView('workspace')
+        }
+      } else if (route.view === 'workspace') {
+        if (!currentUser && !authLoading) {
+          setPendingAuthDestination('dashboard')
+          store.setPendingAuthDestination('dashboard')
+          store.setAuthModalOpen(true)
+          if (currentStoreView !== 'landing') {
+            setAppView('landing')
+          }
+          return
+        }
+        if (currentStoreView !== 'dashboard' && !currentActiveNb) {
+          setAppView('dashboard')
         }
       } else if (route.sectionId) {
         if (currentStoreView !== 'landing') {
@@ -450,91 +463,92 @@ export default function App() {
     )
   }
 
-  // 1. PUBLIC LANDING PAGE VIEW
-  if (currentView === 'landing') {
-    return (
-      <div className="landing-page-wrapper light" data-theme="light">
-        <LandingPage
-          onStartDemo={() => {
-            store.openGuestDemo()
-          }}
-          onOpenDashboard={() => {
-            setAppView('dashboard')
-          }}
-          onSelectNotebook={(id) => {
-            if (!user && id !== 'nb-tree-rag') {
-              store.setPendingAuthDestination(`notebook/${id}`)
-              store.setAuthModalOpen(true)
-              return
-            }
-            setActiveNotebookId(id)
-            setAppView('workspace')
-          }}
-        />
-      </div>
-    )
-  }
+  const effectiveView =
+    !user && (currentView === 'dashboard' || currentView === 'workspace')
+      ? 'landing'
+      : currentView
 
-  // 2. NOTEBOOK DASHBOARD VIEW
-  if (currentView === 'dashboard') {
-
-    return (
-      <div
-        className="dashboard-workspace light"
-        data-theme="dark"
-        style={{ minHeight: '100vh', background: '#FFFFFF', color: '#111827' }}
-      >
-        <NotebookDashboard
-          onSelectNotebook={(id) => {
-            setActiveNotebookId(id)
-            setAppView('workspace')
-          }}
-          onBackToLanding={() => {
-            setAppView('landing')
-          }}
-        />
-      </div>
-    )
-  }
-
-  // 3. WORKSPACE / NOTEBOOK CHAT VIEW
-  if (!user && activeNotebookId !== 'nb-tree-rag') {
-    return (
-      <div className="landing-page-wrapper light" data-theme="light">
-        <LandingPage
-          onStartDemo={() => {
-            store.openGuestDemo()
-          }}
-          onOpenDashboard={() => {
-            store.setPendingAuthDestination('dashboard')
-            store.setAuthModalOpen(true)
-          }}
-          onSelectNotebook={(id) => {
-            if (id === 'nb-tree-rag') {
-              setActiveNotebookId(id)
-              setAppView('workspace')
-            } else {
-              store.setPendingAuthDestination(`notebook/${id}`)
-              store.setAuthModalOpen(true)
-            }
-          }}
-        />
-      </div>
-    )
-  }
-
-  // 3. WORKSPACE / NOTEBOOK CHAT VIEW
   return (
-    <div
-      className="notebook-workspace dark"
-      style={{
-        display: 'flex',
-        flexDirection: 'column',
-        height: '100vh',
-        overflow: 'hidden',
-        background: 'var(--bg-app)',
-      }}
-    >
+    <AnimatePresence mode="wait" initial={false}>
+      {effectiveView === 'landing' ? (
+        <motion.div
+          key="view-landing"
+          className="landing-page-wrapper light"
+          data-theme="light"
+          initial={{ opacity: 0, y: 6 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -6 }}
+          transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+        >
+          <LandingPage
+            onStartDemo={() => {
+              if (!user) {
+                store.setPendingAuthDestination('dashboard')
+                store.setAuthModalOpen(true)
+                return
+              }
+              setAppView('dashboard')
+            }}
+            onOpenDashboard={() => {
+              if (!user) {
+                store.setPendingAuthDestination('dashboard')
+                store.setAuthModalOpen(true)
+                return
+              }
+              setAppView('dashboard')
+            }}
+            onSelectNotebook={(id) => {
+              if (!user) {
+                store.setPendingAuthDestination(`notebook/${id}`)
+                store.setAuthModalOpen(true)
+                return
+              }
+              setAppView('workspace')
+              if (activeNotebookId !== id) {
+                setActiveNotebookId(id)
+              }
+            }}
+          />
+        </motion.div>
+      ) : effectiveView === 'dashboard' ? (
+        <motion.div
+          key="view-dashboard"
+          className="dashboard-workspace light"
+          data-theme="dark"
+          initial={{ opacity: 0, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -8 }}
+          transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+          style={{ minHeight: '100vh', background: '#FFFFFF', color: '#111827' }}
+        >
+          <NotebookDashboard
+            onSelectNotebook={(id) => {
+              setAppView('workspace')
+              if (activeNotebookId !== id) {
+                setActiveNotebookId(id)
+              }
+            }}
+            onBackToLanding={() => {
+              setAppView('landing')
+            }}
+          />
+        </motion.div>
+      ) : (
+        <motion.div
+          key={`view-workspace-${activeNotebookId || 'none'}`}
+          className="notebook-workspace dark"
+          initial={{ opacity: 0, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -8 }}
+          transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            height: '100vh',
+            overflow: 'hidden',
+            background: 'var(--bg-app)',
+          }}
+        >
       <Navbar
         onOpenDocManager={() => setDocManagerOpen(true)}
         onBackToDashboard={() => setAppView('dashboard')}
@@ -752,6 +766,8 @@ export default function App() {
           </motion.div>
         )}
       </AnimatePresence>
-    </div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   )
 }

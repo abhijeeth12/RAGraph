@@ -25,7 +25,6 @@ export function LandingPage({ onStartDemo, onOpenDashboard, onSelectNotebook }: 
   const store = useSearchStore()
   const {
     user,
-    openGuestDemo,
     createNotebook,
     setActiveNotebookId,
     authModalOpen,
@@ -35,36 +34,47 @@ export function LandingPage({ onStartDemo, onOpenDashboard, onSelectNotebook }: 
   const [authOpen, setAuthOpen] = useState(false)
   const [createModalOpen, setCreateModalOpen] = useState(false)
 
-  const handleStartGuest = () => {
-    openGuestDemo()
-    onStartDemo()
-  }
-
-  const handleOpenDashboard = () => {
-    onOpenDashboard()
-  }
-
-  const handleSelectNotebook = (id: string) => {
-    if (!user && id !== 'nb-tree-rag') {
-      setPendingAuthDestination(`notebook/${id}`)
+  const handleRequireAuthOrNavigate = (dest: string, action: () => void) => {
+    if (!user) {
+      setPendingAuthDestination(dest)
       setAuthModalOpen(true)
       setAuthOpen(true)
       return
     }
-    if (onSelectNotebook) {
-      onSelectNotebook(id)
-    } else {
-      handleStartGuest()
-    }
+    action()
+  }
+
+  const handleStartGuest = () => {
+    handleRequireAuthOrNavigate('dashboard', onStartDemo)
+  }
+
+  const handleOpenDashboard = () => {
+    handleRequireAuthOrNavigate('dashboard', onOpenDashboard)
+  }
+
+  const handleSelectNotebook = (id: string) => {
+    handleRequireAuthOrNavigate(`notebook/${id}`, () => {
+      if (onSelectNotebook) {
+        onSelectNotebook(id)
+      } else {
+        onOpenDashboard()
+      }
+    })
   }
 
   const handleCreateNotebook = async (title: string, description: string, focus: FocusMode) => {
+    if (!user) {
+      setPendingAuthDestination('dashboard')
+      setAuthModalOpen(true)
+      setAuthOpen(true)
+      return
+    }
     const newNb = await createNotebook(title, description, focus)
     setActiveNotebookId(newNb.id)
     if (onSelectNotebook) {
       onSelectNotebook(newNb.id)
     } else {
-      handleStartGuest()
+      onOpenDashboard()
     }
   }
 

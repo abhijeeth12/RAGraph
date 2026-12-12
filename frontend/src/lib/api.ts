@@ -310,102 +310,113 @@ export async function getMe() {
   return res.json()
 }
 
+let activeRestorePromise: Promise<{ user: { user_id: string; email: string }; token: string } | null> | null = null
+
+function isJwtValidLocally(token: string | null): boolean {
+  if (!token) return false
+  try {
+    const parts = token.split('.')
+    if (parts.length !== 3) return false
+    const payloadJson = atob(parts[1].replace(/-/g, '+').replace(/_/g, '/'))
+    const payload = JSON.parse(payloadJson)
+    if (typeof payload?.exp !== 'number') return false
+    // Valid if at least 60 seconds remain before expiry
+    return payload.exp * 1000 > Date.now() + 60_000
+  } catch {
+    return false
+  }
+}
+
 export async function restoreSession(): Promise<{ user: { user_id: string; email: string }; token: string } | null> {
-  // 1. First check if a cached session exists in localStorage
-  let cachedUser: { user_id: string; email: string } | null = null
-  let cachedToken: string | null = null
-  let cachedRefreshToken: string | null = null
-
-  try {
-    const raw = localStorage.getItem('ragraph_auth')
-    if (raw) {
-      const parsed = JSON.parse(raw)
-      if (parsed?.user?.user_id && parsed?.token) {
-        cachedUser = parsed.user
-        cachedToken = parsed.token
-        cachedRefreshToken = parsed.refreshToken || null
-      }
-    }
-  } catch (e) {
-    console.warn('Could not read cached auth:', e)
+  if (activeRestorePromise) {
+    return activeRestorePromise
   }
 
-  // If no cached session exists at all, there's nothing to restore
-  if (!cachedUser && !cachedRefreshToken) {
-    return null
-  }
+  activeRestorePromise = (async () => {
+    // 1. First check if a cached session exists in localStorage
+    let cachedUser: { user_id: string; email: string } | null = null
+    let cachedToken: string | null = null
+    let cachedRefreshToken: string | null = null
 
-  const currentBase = getApiBaseUrl()
-
-  // 2. Try to refresh/re-verify via backend endpoint with 6s timeout
-  try {
-    const controller = new AbortController()
-    const timeoutId = setTimeout(() => controller.abort(), 6000)
-
-    const headers = new Headers()
-    if (cachedRefreshToken) {
-      headers.set('X-Refresh-Token', cachedRefreshToken)
-      headers.set('Content-Type', 'application/json')
-    }
-
-    const refreshRes = await fetch(`${currentBase}/api/auth/refresh`, {
-      method: 'POST',
-      headers,
-      credentials: 'include',
-      cache: 'no-store',
-      body: cachedRefreshToken ? JSON.stringify({ refresh_token: cachedRefreshToken }) : undefined,
-      signal: controller.signal,
-    })
-    clearTimeout(timeoutId)
-
-    if (refreshRes.ok) {
-      const data = await refreshRes.json()
-      const newToken = data.access_token
-      const newRefresh = data.refresh_token || cachedRefreshToken
-
-      // Fetch user profile using new access token with timeout
-      try {
-        const meController = new AbortController()
-        const meTimer = setTimeout(() => meController.abort(), 4000)
-        const meRes = await fetch(`${currentBase}/api/auth/me`, {
-          headers: { Authorization: `Bearer ${newToken}` },
-          credentials: 'include',
-          cache: 'no-store',
-          signal: meController.signal,
-        })
-        clearTimeout(meTimer)
-
-        if (meRes.ok) {
-          const userData = await meRes.json()
-          const user = { user_id: userData.user_id || userData.id, email: userData.email }
-          useSearchStore.getState().setUser(user, newToken, newRefresh)
-          return { user, token: newToken }
+    try {
+      const raw = localStorage.getItem('ragraph_auth')
+      if (raw) {
+        const parsed = JSON.parse(raw)
+        if (parsed?.user?.user_id && parsed?.token) {
+          cachedUser = parsed.user
+          cachedToken = parsed.token
+          cachedRefreshToken = parsed.refreshToken || null
         }
-      } catch (meErr) {
-        console.warn('Could not fetch /api/auth/me, retaining user from token:', meErr)
       }
+    } catch (e) {
+      console.warn('Could not read cached auth:', e)
+    }
 
-      if (cachedUser) {
-        useSearchStore.getState().setUser(cachedUser, newToken, newRefresh)
-        return { user: cachedUser, token: newToken }
-      }
-    } else if (refreshRes.status === 401 || refreshRes.status === 403) {
-      // Refresh token is genuinely invalid or expired -> clear session
-      console.info('[Auth] Refresh token expired or invalid; clearing session')
-      useSearchStore.getState().setUser(null, null, null)
+    // If no cached session exists at all, there's nothing to restore
+    if (!cachedUser && !cachedRefreshToken) {
       return null
     }
-  } catch (e) {
-    console.warn('Backend refresh check unavailable, falling back to local session if present:', e)
-  }
 
-  // 3. Fallback to cached user & token if valid (gracefully handles backend cold starts & network hiccups)
-  if (cachedUser && cachedToken) {
-    useSearchStore.getState().setUser(cachedUser, cachedToken, cachedRefreshToken)
-    return { user: cachedUser, token: cachedToken }
-  }
+    const currentBase = getApiBaseUrl()
 
-  return null
+    // 2. If cached access token is still valid locally, keep it without rotating refresh token unnecessarily
+    if (cachedUser && cachedToken && isJwtValidLocally(cachedToken)) {
+      useSearchStore.getState().setUser(cachedUser, cachedToken, cachedRefreshToken)
+      return { user: cachedUser, token: cachedToken }
+    }
+
+    // 3. Otherwise refresh via the deduplicated refresh helper
+    try {
+      if (cachedRefreshToken) {
+        useSearchStore.setState({ refreshToken: cachedRefreshToken })
+      }
+      const refreshed = await requestTokenRefresh()
+      if (refreshed?.access_token) {
+        const newToken = refreshed.access_token
+        const newRefresh = refreshed.refresh_token || cachedRefreshToken
+
+        try {
+          const meController = new AbortController()
+          const meTimer = setTimeout(() => meController.abort(), 4000)
+          const meRes = await fetch(`${currentBase}/api/auth/me`, {
+            headers: { Authorization: `Bearer ${newToken}` },
+            credentials: 'include',
+            cache: 'no-store',
+            signal: meController.signal,
+          })
+          clearTimeout(meTimer)
+
+          if (meRes.ok) {
+            const userData = await meRes.json()
+            const user = { user_id: userData.user_id || userData.id, email: userData.email }
+            useSearchStore.getState().setUser(user, newToken, newRefresh)
+            return { user, token: newToken }
+          }
+        } catch (meErr) {
+          console.warn('Could not fetch /api/auth/me, retaining user from token:', meErr)
+        }
+
+        if (cachedUser) {
+          useSearchStore.getState().setUser(cachedUser, newToken, newRefresh)
+          return { user: cachedUser, token: newToken }
+        }
+      }
+    } catch (e) {
+      console.warn('Backend refresh check unavailable, falling back to local session if present:', e)
+    }
+
+    // 4. Fallback to cached user & token if still present in store (e.g. network hiccup, not 401/403)
+    const latestState = useSearchStore.getState()
+    if (latestState.user && latestState.token) {
+      return { user: latestState.user, token: latestState.token }
+    }
+
+    return null
+  })().finally(() => {
+    activeRestorePromise = null
+  })
+
+  return activeRestorePromise
 }
 
 export async function cleanupSession(sessionId: string) {

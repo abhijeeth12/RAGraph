@@ -48,11 +48,16 @@ interface AuthUser {
 const initialAuth = typeof window !== 'undefined' ? getStoredAuth() : null
 const initialRoute = typeof window !== 'undefined' ? parseCurrentRoute() : null
 
-const initialView: AppView = initialRoute?.view || (initialAuth ? 'dashboard' : 'landing')
+const initialView: AppView =
+  initialRoute?.view === 'dashboard' || initialRoute?.view === 'workspace'
+    ? initialAuth
+      ? initialRoute.view
+      : 'landing'
+    : 'landing'
 const initialNotebookId: string | null =
-  initialRoute?.notebookId || (initialAuth ? getLastActiveNotebookId() : null)
+  initialAuth ? (initialRoute?.notebookId || getLastActiveNotebookId()) : null
 const initialThreadId: string | null =
-  initialRoute?.threadId || (initialNotebookId ? getLastActiveThreadId(initialNotebookId) : null)
+  initialAuth && initialNotebookId ? (initialRoute?.threadId || getLastActiveThreadId(initialNotebookId)) : null
 const initialPendingDest: string | null =
   typeof window !== 'undefined' ? getPendingAuthDestination() : null
 
@@ -60,6 +65,7 @@ const initialPendingDest: string | null =
 // submits, effects, retries) share a single POST /api/conversations/ request
 // instead of racing to create the same id twice.
 const _conversationPersistInFlight = new Map<string, Promise<boolean>>()
+let _activeNotebookRequestToken = 0
 
 export interface DocumentProcessingInfo {
   filename: string
@@ -86,6 +92,7 @@ export interface SearchState {
   // Notebooks
   notebooks: Notebook[]
   isNotebooksLoading: boolean
+  isWorkspaceLoading: boolean
   notebooksError: string | null
   setNotebooksError: (error: string | null) => void
   pendingAuthDestination: string | null
@@ -100,8 +107,6 @@ export interface SearchState {
   deleteNotebook: (id: string) => Promise<void>
   renameNotebook: (id: string, newTitle: string) => Promise<void>
   loadNotebooks: () => Promise<void>
-  loadDemoNotebook: () => void
-  openGuestDemo: () => void
 
   // Threads & Active Chat
   currentThreadId: string | null
@@ -183,93 +188,6 @@ export interface SearchState {
   updateThread: (id: string, thread: Partial<Thread>) => void
 }
 
-export const DEMO_DOCUMENTS: DocumentInfo[] = [
-  {
-    doc_id: 'doc-rag-tree',
-    number: 1,
-    filename: 'Hierarchical_Tree_RAG_Architecture.pdf',
-    status: 'done',
-    node_count: 24,
-    image_count: 3,
-    page_count: 14,
-    size_bytes: 1420500,
-    created_at: new Date().toISOString(),
-    content: `# Hierarchical Tree-Structured RAG Architecture
-
-## 1. Executive Summary
-RAGraph implements a multi-tier hierarchical index combining tree traversal, dense vector retrieval, and BM25 sparse keyword ranking. By structuring documents into semantic trees (Document -> Sections -> Subsections -> Leaf Chunks), queries descend through semantic summaries before expanding candidate context.
-
-## 2. Tree Construction & Summarization
-- Level 1: Document level metadata and global executive abstract
-- Level 2: Section headers, core theses, and topical outlines
-- Level 3: Leaf chunks (384-512 tokens with 64 token semantic overlap)
-- Cross-cutting entity edges: Connecting recurring concepts across disparate chapters.
-
-## 3. Dual-Path Retrieval Fallback
-When hierarchical beam search fails to cross relevance threshold T_dual (0.72), the pipeline triggers dual-path fallback:
-1. Primary beam search through the outline graph
-2. Parallel flat vector search across all indexed chunks
-3. Reciprocal Rank Fusion (RRF) to merge candidate lists.`
-  },
-  {
-    doc_id: 'doc-graph-reranker',
-    number: 2,
-    filename: 'Graph_Reranking_and_Context_Expansion.pdf',
-    status: 'done',
-    node_count: 18,
-    image_count: 2,
-    page_count: 9,
-    size_bytes: 843200,
-    created_at: new Date().toISOString(),
-    content: `# Graph Reranking and Context Expansion
-
-## 1. Context Expansion Algorithm
-Given top-k retrieved nodes, graph context expansion walks neighbor edges in the document tree. If chunk C_i is retrieved, adjacent sibling chunks and parent heading summaries are injected into the prompt context to prevent fragmented reasoning.
-
-## 2. Dynamic MindMap Synthesis
-RAGraph generates structured JSON trees representing the unified conceptual ontology across all selected documents. The tree can be viewed as an interactive mind map or a 2D force-directed entity relationship network.
-
-## 3. Citations & Attribution
-Every factual assertion in the generated answer is grounded with [Doc X] numbered citations mapped to exact document sections, ensuring verifiable traceability.`
-  },
-  {
-    doc_id: 'doc-hyde-vector',
-    number: 3,
-    filename: 'HyDE_Dense_Sparse_Hybrid_Search.pdf',
-    status: 'done',
-    node_count: 16,
-    image_count: 1,
-    page_count: 7,
-    size_bytes: 620100,
-    created_at: new Date().toISOString(),
-    content: `# Hypothetical Document Embeddings (HyDE) & Hybrid Search
-
-## 1. HyDE Pipeline
-For ambiguous or abstract questions, the LLM first generates a hypothetical answer passage. The hypothetical passage is embedded and used to query dense vector spaces, bridging vocabulary gaps between conversational queries and academic prose.
-
-## 2. Sparse & Dense Fusion
-- BM25 handles precise identifiers, acronyms, and product codes.
-- Dense embeddings capture semantic similarity and conceptual paraphrasing.
-- Score normalization applies MinMax scaling followed by weighted reciprocal rank scoring.`
-  }
-]
-
-export const DEFAULT_DEMO_NOTEBOOK: Notebook = {
-  id: 'nb-tree-rag',
-  title: 'Hierarchical Tree-RAG Architecture',
-  description: 'Core benchmarks, beam search budgeting, and section-aware retrieval analysis across technical papers.',
-  documents: DEMO_DOCUMENTS,
-  document_count: DEMO_DOCUMENTS.length,
-  conversation_count: 1,
-  messageCount: 2,
-  model: 'openrouter/free',
-  focus: 'academic',
-  createdAt: new Date(Date.now() - 3600 * 1000 * 48),
-  updatedAt: new Date(Date.now() - 3600 * 1000 * 2),
-  isGuestDemo: true,
-  persisted: false,
-}
-
 export const useSearchStore = create<SearchState>()((set, get) => ({
   // View mode
   currentView: initialView,
@@ -284,9 +202,10 @@ export const useSearchStore = create<SearchState>()((set, get) => ({
   isUploading: false,
   uploadPct: 0,
 
-  // Notebooks - start with demo notebook for instant preview
-  notebooks: [DEFAULT_DEMO_NOTEBOOK],
+  // Notebooks - never populate dummy data; load strictly for authenticated user
+  notebooks: [],
   isNotebooksLoading: false,
+  isWorkspaceLoading: false,
   notebooksError: null,
   setNotebooksError: (notebooksError) => set({ notebooksError }),
   pendingAuthDestination: initialPendingDest,
@@ -299,78 +218,65 @@ export const useSearchStore = create<SearchState>()((set, get) => ({
   activeNotebookId: initialNotebookId,
 
   setActiveNotebookId: async (id) => {
-    // 1. Immediately isolate state: clear active workspace items to prevent cross-leakage
-    set({
-      activeNotebookId: id,
-      currentThreadId: null,
-      streamText: '',
-      _targetStreamText: '',
-      isLoading: false,
-      isStreaming: false,
-      documents: [],
-      selectedDocuments: {},
-      threads: [],
-    })
+    const reqToken = ++_activeNotebookRequestToken
 
-    if (!id) {
+    if (!id || !get().user) {
       setLastActiveNotebookId(null)
+      set({
+        activeNotebookId: null,
+        currentThreadId: null,
+        isWorkspaceLoading: false,
+        streamText: '',
+        _targetStreamText: '',
+        isLoading: false,
+        isStreaming: false,
+        documents: [],
+        selectedDocuments: {},
+        threads: [],
+      })
       return
     }
 
     setLastActiveNotebookId(id)
 
-    // 2. Demo notebook handler for guest sandbox
-    if (id === 'nb-tree-rag' && !get().user) {
-      const savedSel = getPersistedDocSelection(id)
-      const sel: Record<string, boolean> = {}
-      DEMO_DOCUMENTS.forEach((d) => {
-        sel[d.doc_id] = savedSel && typeof savedSel[d.doc_id] === 'boolean' ? savedSel[d.doc_id] : true
-      })
-      set({
-        documents: DEMO_DOCUMENTS,
-        selectedDocuments: sel,
-        currentThreadId: 'demo-thread-1',
-        threads: [
-          {
-            id: 'demo-thread-1',
-            notebook_id: 'nb-tree-rag',
-            title: 'Hierarchical tree traversal & dual-path retrieval',
-            messages: [
-              {
-                id: 'demo-msg-1',
-                role: 'user',
-                content: 'How does hierarchical tree traversal work in RAGraph?',
-                timestamp: new Date(Date.now() - 3600 * 1000 * 2),
-              },
-              {
-                id: 'demo-msg-2',
-                role: 'assistant',
-                content: 'RAGraph structures documents into semantic trees (Document -> Sections -> Leaf Chunks). Queries descend through summaries before candidate expansion with [Doc 1] citations.',
-                timestamp: new Date(Date.now() - 3600 * 1000 * 2 + 5000),
-              },
-            ],
-            createdAt: new Date(Date.now() - 3600 * 1000 * 2),
-            updatedAt: new Date(Date.now() - 3600 * 1000 * 2),
-            model: 'openrouter/free',
-            focus: 'academic',
-          },
-        ],
-      })
-      return
-    }
+    // Pre-populate documents from notebook cache if available to avoid jarring empty flash
+    const cachedNb = get().notebooks.find((n) => n.id === id)
+    const cachedDocs: DocumentInfo[] = cachedNb?.documents || []
+    const savedSel = getPersistedDocSelection(id)
+    const preSel: Record<string, boolean> = {}
+    cachedDocs.forEach((d) => {
+      preSel[d.doc_id] = savedSel && typeof savedSel[d.doc_id] === 'boolean' ? savedSel[d.doc_id] : true
+    })
 
-    // 3. Independent retrieval strictly for this notebook from the persistent database
+    // 1. Immediately isolate state for this notebook and mark workspace loading
+    set({
+      activeNotebookId: id,
+      currentThreadId: null,
+      isWorkspaceLoading: true,
+      streamText: '',
+      _targetStreamText: '',
+      isLoading: false,
+      isStreaming: false,
+      documents: cachedDocs,
+      selectedDocuments: preSel,
+      threads: [],
+    })
+
+    // 2. Independent retrieval strictly for this notebook from the persistent database
     try {
       const [docsData, convsData] = await Promise.all([
         listDocuments(id),
         listConversations(id),
       ])
 
+      // Ignore stale responses if the user navigated to another notebook or back to dashboard
+      if (reqToken !== _activeNotebookRequestToken) return
+
       const fetchedDocs: DocumentInfo[] = docsData?.documents || []
-      const savedSel = getPersistedDocSelection(id)
+      const latestSavedSel = getPersistedDocSelection(id)
       const sel: Record<string, boolean> = {}
       fetchedDocs.forEach((d) => {
-        sel[d.doc_id] = savedSel && typeof savedSel[d.doc_id] === 'boolean' ? savedSel[d.doc_id] : true
+        sel[d.doc_id] = latestSavedSel && typeof latestSavedSel[d.doc_id] === 'boolean' ? latestSavedSel[d.doc_id] : true
       })
 
       const fetchedThreads: Thread[] = (convsData || []).map((c: any) => ({
@@ -415,6 +321,7 @@ export const useSearchStore = create<SearchState>()((set, get) => ({
         selectedDocuments: sel,
         threads: fetchedThreads,
         currentThreadId: activeThreadId,
+        isWorkspaceLoading: false,
         notebooks: s.notebooks.map((nb) =>
           nb.id === id
             ? {
@@ -429,6 +336,9 @@ export const useSearchStore = create<SearchState>()((set, get) => ({
       }))
     } catch (err) {
       console.warn('Failed to load notebook data from backend:', err)
+      if (reqToken === _activeNotebookRequestToken) {
+        set({ isWorkspaceLoading: false })
+      }
     }
   },
 
@@ -524,12 +434,7 @@ export const useSearchStore = create<SearchState>()((set, get) => ({
   loadNotebooks: async () => {
     const currentUser = get().user
     if (!currentUser) {
-      const existing = get().notebooks
-      if (existing.length === 0) {
-        set({ notebooks: [DEFAULT_DEMO_NOTEBOOK], isNotebooksLoading: false, notebooksError: null })
-      } else {
-        set({ isNotebooksLoading: false, notebooksError: null })
-      }
+      set({ notebooks: [], isNotebooksLoading: false, notebooksError: null })
       return
     }
     set({ isNotebooksLoading: true, notebooksError: null })
@@ -547,41 +452,6 @@ export const useSearchStore = create<SearchState>()((set, get) => ({
         notebooksError: e?.message || 'Failed to load notebooks. Please retry.',
       })
     }
-  },
-
-  loadDemoNotebook: () => {
-    set((s) => ({
-      notebooks: [DEFAULT_DEMO_NOTEBOOK, ...s.notebooks.filter((n) => n.id !== DEFAULT_DEMO_NOTEBOOK.id)],
-    }))
-  },
-
-  openGuestDemo: () => {
-    const demoNotebook: Notebook = {
-      id: 'nb-tree-rag',
-      title: 'Hierarchical Tree-RAG Architecture',
-      description: 'Core benchmarks, beam search budgeting, and section-aware retrieval analysis.',
-      documents: DEMO_DOCUMENTS,
-      document_count: DEMO_DOCUMENTS.length,
-      conversation_count: 1,
-      messageCount: 2,
-      model: 'openrouter/free',
-      focus: 'academic',
-      createdAt: new Date(Date.now() - 3600 * 1000 * 48),
-      updatedAt: new Date(Date.now() - 3600 * 1000 * 2),
-      isGuestDemo: true,
-      persisted: false,
-    }
-
-    const sel: Record<string, boolean> = {}
-    DEMO_DOCUMENTS.forEach((d) => (sel[d.doc_id] = true))
-
-    set((s) => ({
-      notebooks: [demoNotebook, ...s.notebooks.filter((n) => n.id !== demoNotebook.id)],
-      activeNotebookId: 'nb-tree-rag',
-      currentView: 'workspace',
-      documents: DEMO_DOCUMENTS,
-      selectedDocuments: sel,
-    }))
   },
 
   currentThreadId: null,

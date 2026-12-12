@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { X, Mail, Lock, LogIn, UserPlus } from 'lucide-react'
 import { login, signup, cleanupSession, getGoogleAuthUrl } from '@/lib/api'
@@ -21,6 +21,84 @@ export default function AuthModal({ isOpen, onClose }: AuthModalProps) {
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
   const setUser = useSearchStore((s) => s.setUser)
+  const popupRef = useRef<Window | null>(null)
+  const popupTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
+
+  const completeAuthNavigation = async (
+    authUser: { user_id: string; email: string },
+    accessToken: string,
+    refreshToken?: string | null
+  ) => {
+    const state = useSearchStore.getState()
+    if (!state.user && state.session_id) {
+      cleanupSession(state.session_id).catch(() => {})
+    }
+
+    setUser(authUser, accessToken, refreshToken)
+    setEmail('')
+    setPassword('')
+
+    const rawDest = getPendingAuthDestination() || state.pendingAuthDestination || 'dashboard'
+    setPendingAuthDestination(null)
+    state.setPendingAuthDestination(null)
+    state.setAuthModalOpen(false)
+    onClose()
+
+    const cleanDest = rawDest.replace(/^#\/?/, '').replace(/^\/+/, '')
+    if (cleanDest.startsWith('notebook/')) {
+      const parts = cleanDest.replace('notebook/', '').split('?')
+      const nbId = parts[0]
+      const queryParams = parts[1] ? new URLSearchParams(parts[1]) : null
+      const threadId = queryParams?.get('thread') || null
+      state.setAppView('workspace')
+      updateBrowserUrl('workspace', nbId, threadId, false)
+      await state.setActiveNotebookId(nbId)
+      if (threadId) {
+        state.setCurrentThreadId(threadId)
+      }
+    } else {
+      state.setAppView('dashboard')
+      updateBrowserUrl('dashboard', null, null, false)
+    }
+  }
+
+  useEffect(() => {
+    const handleMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return
+      const data = event.data
+      if (!data || typeof data !== 'object') return
+
+      if (data.type === 'RAGRAPH_GOOGLE_AUTH_SUCCESS' && data.payload) {
+        if (popupTimerRef.current) {
+          clearInterval(popupTimerRef.current)
+          popupTimerRef.current = null
+        }
+        popupRef.current = null
+        setLoading(false)
+        const { user: u, access_token, refresh_token } = data.payload
+        if (u && access_token) {
+          completeAuthNavigation(u, access_token, refresh_token)
+        }
+      } else if (data.type === 'RAGRAPH_GOOGLE_AUTH_ERROR') {
+        if (popupTimerRef.current) {
+          clearInterval(popupTimerRef.current)
+          popupTimerRef.current = null
+        }
+        popupRef.current = null
+        setLoading(false)
+        setError(data.error || 'Google login failed')
+      }
+    }
+
+    window.addEventListener('message', handleMessage)
+    return () => {
+      window.removeEventListener('message', handleMessage)
+      if (popupTimerRef.current) {
+        clearInterval(popupTimerRef.current)
+        popupTimerRef.current = null
+      }
+    }
+  }, [])
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -30,45 +108,11 @@ export default function AuthModal({ isOpen, onClose }: AuthModalProps) {
     try {
       const fn = tab === 'login' ? login : signup
       const result = await fn(email, password)
-
-      const state = useSearchStore.getState()
-      if (!state.user && state.session_id) {
-        cleanupSession(state.session_id).catch(() => {})
-      }
-
-      setUser(
+      await completeAuthNavigation(
         { user_id: result.user.user_id, email: result.user.email },
         result.access_token,
         result.refresh_token
       )
-      setEmail('')
-      setPassword('')
-
-      const rawDest = getPendingAuthDestination() || state.pendingAuthDestination || 'dashboard'
-      setPendingAuthDestination(null)
-      state.setPendingAuthDestination(null)
-      state.setAuthModalOpen(false)
-      onClose()
-
-      const cleanDest = rawDest.replace(/^#\/?/, '').replace(/^\/+/, '')
-      if (cleanDest === 'dashboard') {
-        state.setAppView('dashboard')
-        updateBrowserUrl('dashboard', null, null, false)
-      } else if (cleanDest.startsWith('notebook/')) {
-        const parts = cleanDest.replace('notebook/', '').split('?')
-        const nbId = parts[0]
-        const queryParams = parts[1] ? new URLSearchParams(parts[1]) : null
-        const threadId = queryParams?.get('thread') || null
-        await state.setActiveNotebookId(nbId)
-        if (threadId) {
-          state.setCurrentThreadId(threadId)
-        }
-        state.setAppView('workspace')
-        updateBrowserUrl('workspace', nbId, threadId, false)
-      } else {
-        state.setAppView('dashboard')
-        updateBrowserUrl('dashboard', null, null, false)
-      }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Something went wrong')
     } finally {
@@ -78,20 +122,49 @@ export default function AuthModal({ isOpen, onClose }: AuthModalProps) {
 
   const handleGoogleLogin = async () => {
     try {
+      setError('')
       setLoading(true)
       const state = useSearchStore.getState()
       const dest = state.pendingAuthDestination || getPendingAuthDestination() || 'dashboard'
       setPendingAuthDestination(dest)
 
       const data = await getGoogleAuthUrl()
-      if (data?.url) {
-        window.location.href = data.url
-      } else {
+      if (!data?.url) {
         setError('Google Sign-In is not configured on this server. Please use email and password.')
+        setLoading(false)
+        return
+      }
+
+      // Open OAuth in a centered popup so the main browser tab's Back/Forward history stays clean
+      const width = 520
+      const height = 640
+      const left = Math.max(0, Math.round(window.screenX + (window.outerWidth - width) / 2))
+      const top = Math.max(0, Math.round(window.screenY + (window.outerHeight - height) / 2))
+      const popup = window.open(
+        data.url,
+        'ragraph_google_oauth',
+        `width=${width},height=${height},left=${left},top=${top},scrollbars=yes,resizable=yes`
+      )
+
+      if (popup && !popup.closed) {
+        popupRef.current = popup
+        if (popupTimerRef.current) clearInterval(popupTimerRef.current)
+        popupTimerRef.current = setInterval(() => {
+          if (popup.closed) {
+            if (popupTimerRef.current) {
+              clearInterval(popupTimerRef.current)
+              popupTimerRef.current = null
+            }
+            popupRef.current = null
+            setLoading(false)
+          }
+        }, 300)
+      } else {
+        // Fallback to same-tab redirect if popup was blocked by browser
+        window.location.href = data.url
       }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to redirect to Google')
-    } finally {
       setLoading(false)
     }
   }

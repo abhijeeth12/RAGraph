@@ -126,10 +126,8 @@ export function NotebookDashboard({ onSelectNotebook, onBackToLanding }: Props) 
     notebooksError,
     createNotebook,
     deleteNotebook,
-    setActiveNotebookId,
     loadNotebooks,
-    loadDemoNotebook,
-    setUser,
+    logout,
   } = useSearchStore()
 
   const [searchQuery, setSearchQuery] = useState('')
@@ -193,9 +191,7 @@ export function NotebookDashboard({ onSelectNotebook, onBackToLanding }: Props) 
   const [isDeleting, setIsDeleting] = useState(false)
 
   // Starred / pinned notebooks tracking (local state)
-  const [starredIds, setStarredIds] = useState<Record<string, boolean>>({
-    'nb-tree-rag': true,
-  })
+  const [starredIds, setStarredIds] = useState<Record<string, boolean>>({})
 
   const searchInputRef = useRef<HTMLInputElement>(null)
 
@@ -316,7 +312,6 @@ export function NotebookDashboard({ onSelectNotebook, onBackToLanding }: Props) 
   }, [notebooks, searchQuery, selectedColorFilter, colorMap])
 
   const handleOpenNotebook = (id: string) => {
-    setActiveNotebookId(id)
     onSelectNotebook(id)
   }
 
@@ -411,7 +406,7 @@ export function NotebookDashboard({ onSelectNotebook, onBackToLanding }: Props) 
   }
 
   const handleSignOut = () => {
-    setUser(null, null, null)
+    logout()
   }
 
   const showEmptyState = !isNotebooksLoading && notebooks.length === 0 && !draftCard
@@ -1046,21 +1041,6 @@ export function NotebookDashboard({ onSelectNotebook, onBackToLanding }: Props) 
                   }}
                 >
                   + Create notebook
-                </button>
-                <button
-                  onClick={() => loadDemoNotebook()}
-                  style={{
-                    background: '#FFFFFF',
-                    color: '#111827',
-                    padding: '10px 20px',
-                    borderRadius: 24,
-                    fontSize: 13,
-                    fontWeight: 600,
-                    border: '1px solid #E5E7EB',
-                    cursor: 'pointer',
-                  }}
-                >
-                  Try sample notebook
                 </button>
               </div>
             </div>

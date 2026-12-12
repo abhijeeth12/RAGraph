@@ -16,7 +16,7 @@ import { uploadDocument, pollIngestionStatus, listDocuments, deleteDocument, can
 
 export function SourcesPanel() {
   const store = useSearchStore()
-  const { documents, setDocuments, isUploading: uploading, setUploading, uploadPct, setUploadPct, activeNotebookId } = store
+  const { documents, setDocuments, isUploading: uploading, setUploading, uploadPct, setUploadPct, activeNotebookId, isWorkspaceLoading } = store
   const fileRef = useRef<HTMLInputElement>(null)
 
   const [isDeleting, setIsDeleting] = useState(false)
@@ -38,10 +38,14 @@ export function SourcesPanel() {
   }, [activeNotebookId, setDocuments])
 
   useEffect(() => {
-    refresh()
+    if (!activeNotebookId) return
+    // setActiveNotebookId already fetches documents immediately; avoid duplicate fetch on mount
+    if (!useSearchStore.getState().isWorkspaceLoading && documents.length === 0) {
+      refresh()
+    }
     const interval = setInterval(refresh, 5000)
     return () => clearInterval(interval)
-  }, [refresh])
+  }, [activeNotebookId, refresh])
 
   const handleCancelActiveUpload = async () => {
     isCancelledRef.current = true
@@ -410,7 +414,12 @@ export function SourcesPanel() {
 
             {/* Document List */}
             <div style={{ flex: 1, overflow: 'auto', padding: '0 8px' }}>
-              {documents.length === 0 ? (
+              {isWorkspaceLoading && documents.length === 0 ? (
+                <div style={{ textAlign: 'center', marginTop: 28, color: 'var(--text-muted)' }}>
+                  <Loader2 size={18} className="animate-spin" style={{ margin: '0 auto 10px', opacity: 0.7 }} />
+                  <p style={{ fontSize: 11.5 }}>Loading sources...</p>
+                </div>
+              ) : documents.length === 0 ? (
                 <div style={{ textAlign: 'center', marginTop: 28, color: 'var(--text-muted)' }}>
                   <FileText size={20} style={{ margin: '0 auto 10px', opacity: 0.5 }} />
                   <p style={{ fontSize: 11.5 }}>Uploaded sources will appear here</p>

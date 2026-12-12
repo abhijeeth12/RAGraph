@@ -7,34 +7,40 @@ import { listConversations, getMessages, deleteConversation } from '@/lib/api'
 import { updateBrowserUrl } from '@/lib/routing'
 
 export function HistoryPanel() {
-  const { threads, currentThreadId, setThreads, updateThread, user, activeNotebookId } = useSearchStore()
+  const { threads, currentThreadId, setThreads, updateThread, user, activeNotebookId, isWorkspaceLoading } = useSearchStore()
   const store = useSearchStore()
   const [isOpen, setIsOpen] = useState(true)
 
   useEffect(() => {
-    if (user && activeNotebookId && activeNotebookId !== 'nb-tree-rag') {
+    // setActiveNotebookId already fetches conversations with messages; only fetch if none are loaded and not currently loading
+    if (user && activeNotebookId && !isWorkspaceLoading && threads.length === 0) {
       listConversations(activeNotebookId)
         .then((data) => {
-          if (data && Array.isArray(data)) {
+          if (data && Array.isArray(data) && data.length > 0) {
+            const existingById = new Map(useSearchStore.getState().threads.map((t) => [t.id, t]))
             const merged = data
-              .map((d: any) => ({
-                id: d.id && d.id !== '' ? d.id : crypto.randomUUID(),
-                notebook_id: activeNotebookId,
-                title: d.title,
-                model: d.model || 'openrouter/free',
-                focus: d.focus || 'all',
-                createdAt: new Date(d.created_at || Date.now()),
-                updatedAt: new Date(d.updated_at || Date.now()),
-                messages: d.messages || [],
-                persisted: true,
-              }))
+              .map((d: any) => {
+                const id = d.id && d.id !== '' ? d.id : crypto.randomUUID()
+                const existing = existingById.get(id)
+                return {
+                  id,
+                  notebook_id: activeNotebookId,
+                  title: d.title,
+                  model: d.model || 'openrouter/free',
+                  focus: d.focus || 'all',
+                  createdAt: new Date(d.created_at || Date.now()),
+                  updatedAt: new Date(d.updated_at || Date.now()),
+                  messages: (d.messages && d.messages.length > 0) ? d.messages : (existing?.messages || []),
+                  persisted: true,
+                }
+              })
               .filter((t, idx, arr) => arr.findIndex((x) => x.id === t.id) === idx)
             setThreads(merged)
           }
         })
         .catch(console.error)
     }
-  }, [user, activeNotebookId, setThreads])
+  }, [user, activeNotebookId, isWorkspaceLoading, setThreads])
 
   const handleDeleteConversation = async (id: string) => {
     store.deleteThread(id)
