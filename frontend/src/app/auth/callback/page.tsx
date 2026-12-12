@@ -7,6 +7,29 @@ import { googleCallback, cleanupSession } from '@/lib/api'
 import { useSearchStore } from '@/store/useSearchStore'
 import { getPendingAuthDestination, setPendingAuthDestination, getStoredAuth } from '@/lib/routing'
 
+function broadcastAuthEvent(message: { type: string; payload?: unknown; error?: string }) {
+  // 1. BroadcastChannel works across same-origin windows even when Google COOP severs window.opener
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      const bc = new BroadcastChannel('ragraph_auth_channel')
+      bc.postMessage(message)
+      bc.close()
+    }
+  } catch {}
+
+  // 2. localStorage event fallback for any open tabs
+  try {
+    localStorage.setItem('ragraph_oauth_result', JSON.stringify({ ...message, ts: Date.now() }))
+  } catch {}
+
+  // 3. Direct window.opener if still available
+  try {
+    if (window.opener && !window.opener.closed) {
+      window.opener.postMessage(message, window.location.origin)
+    }
+  } catch {}
+}
+
 function CallbackHandler() {
   const router = useRouter()
   const searchParams = useSearchParams()
@@ -18,16 +41,14 @@ function CallbackHandler() {
     startedRef.current = true
 
     const code = searchParams.get('code')
-    const isPopup = typeof window !== 'undefined' && Boolean(window.opener && !window.opener.closed)
+    // Google OAuth COOP severs window.opener, so also detect popup via window.name
+    const isPopup =
+      typeof window !== 'undefined' &&
+      (Boolean(window.opener && !window.opener.closed) || window.name === 'ragraph_google_oauth')
 
     if (!code) {
       if (isPopup) {
-        try {
-          window.opener.postMessage(
-            { type: 'RAGRAPH_GOOGLE_AUTH_ERROR', error: 'No authorization code provided' },
-            window.location.origin
-          )
-        } catch {}
+        broadcastAuthEvent({ type: 'RAGRAPH_GOOGLE_AUTH_ERROR', error: 'No authorization code provided' })
         window.close()
         return
       }
@@ -42,17 +63,14 @@ function CallbackHandler() {
         const existingAuth = getStoredAuth()
         if (existingAuth) {
           if (isPopup) {
-            window.opener.postMessage(
-              {
-                type: 'RAGRAPH_GOOGLE_AUTH_SUCCESS',
-                payload: {
-                  user: existingAuth.user,
-                  access_token: existingAuth.token,
-                  refresh_token: existingAuth.refreshToken,
-                },
+            broadcastAuthEvent({
+              type: 'RAGRAPH_GOOGLE_AUTH_SUCCESS',
+              payload: {
+                user: existingAuth.user,
+                access_token: existingAuth.token,
+                refresh_token: existingAuth.refreshToken,
               },
-              window.location.origin
-            )
+            })
             window.close()
             return
           }
@@ -72,27 +90,23 @@ function CallbackHandler() {
           cleanupSession(state.session_id).catch(() => {})
         }
 
-        setUser(
-          { user_id: result.user.user_id, email: result.user.email },
-          result.access_token,
-          result.refresh_token
-        )
+        const authPayload = {
+          user: { user_id: result.user.user_id, email: result.user.email },
+          access_token: result.access_token,
+          refresh_token: result.refresh_token,
+        }
+
+        setUser(authPayload.user, authPayload.access_token, authPayload.refresh_token)
 
         if (isPopup) {
-          try {
-            window.opener.postMessage(
-              {
-                type: 'RAGRAPH_GOOGLE_AUTH_SUCCESS',
-                payload: {
-                  user: { user_id: result.user.user_id, email: result.user.email },
-                  access_token: result.access_token,
-                  refresh_token: result.refresh_token,
-                },
-              },
-              window.location.origin
-            )
-          } catch {}
+          broadcastAuthEvent({ type: 'RAGRAPH_GOOGLE_AUTH_SUCCESS', payload: authPayload })
           window.close()
+          // Fallback in case browser blocks window.close()
+          setTimeout(() => {
+            if (!window.closed) {
+              router.replace('/#dashboard')
+            }
+          }, 600)
           return
         }
 
@@ -119,12 +133,7 @@ function CallbackHandler() {
       } catch (error) {
         console.error('Google auth error', error)
         if (isPopup) {
-          try {
-            window.opener.postMessage(
-              { type: 'RAGRAPH_GOOGLE_AUTH_ERROR', error: 'Google login failed' },
-              window.location.origin
-            )
-          } catch {}
+          broadcastAuthEvent({ type: 'RAGRAPH_GOOGLE_AUTH_ERROR', error: 'Google login failed' })
           window.close()
           return
         }

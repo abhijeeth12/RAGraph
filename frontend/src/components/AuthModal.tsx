@@ -8,6 +8,7 @@ import {
   getPendingAuthDestination,
   setPendingAuthDestination,
   updateBrowserUrl,
+  getStoredAuth,
 } from '@/lib/routing'
 
 interface AuthModalProps {
@@ -64,36 +65,83 @@ export default function AuthModal({ isOpen, onClose }: AuthModalProps) {
   }
 
   useEffect(() => {
-    const handleMessage = (event: MessageEvent) => {
-      if (event.origin !== window.location.origin) return
-      const data = event.data
+    const handledRef = { done: false }
+
+    const processAuthMessage = (data: any) => {
       if (!data || typeof data !== 'object') return
 
-      if (data.type === 'RAGRAPH_GOOGLE_AUTH_SUCCESS' && data.payload) {
+      if (data.type === 'RAGRAPH_GOOGLE_AUTH_SUCCESS' && data.payload && !handledRef.done) {
+        handledRef.done = true
         if (popupTimerRef.current) {
           clearInterval(popupTimerRef.current)
           popupTimerRef.current = null
         }
         popupRef.current = null
+        try {
+          localStorage.removeItem('ragraph_oauth_result')
+        } catch {}
         setLoading(false)
         const { user: u, access_token, refresh_token } = data.payload
         if (u && access_token) {
           completeAuthNavigation(u, access_token, refresh_token)
         }
-      } else if (data.type === 'RAGRAPH_GOOGLE_AUTH_ERROR') {
+      } else if (data.type === 'RAGRAPH_GOOGLE_AUTH_ERROR' && !handledRef.done) {
         if (popupTimerRef.current) {
           clearInterval(popupTimerRef.current)
           popupTimerRef.current = null
         }
         popupRef.current = null
+        try {
+          localStorage.removeItem('ragraph_oauth_result')
+        } catch {}
         setLoading(false)
         setError(data.error || 'Google login failed')
       }
     }
 
+    const handleMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return
+      processAuthMessage(event.data)
+    }
+
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === 'ragraph_oauth_result' && event.newValue) {
+        try {
+          processAuthMessage(JSON.parse(event.newValue))
+        } catch {}
+      } else if (event.key === 'ragraph_auth' && event.newValue && !handledRef.done) {
+        const stored = getStoredAuth()
+        if (stored) {
+          processAuthMessage({
+            type: 'RAGRAPH_GOOGLE_AUTH_SUCCESS',
+            payload: {
+              user: stored.user,
+              access_token: stored.token,
+              refresh_token: stored.refreshToken,
+            },
+          })
+        }
+      }
+    }
+
+    let bc: BroadcastChannel | null = null
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        bc = new BroadcastChannel('ragraph_auth_channel')
+        bc.onmessage = (event) => processAuthMessage(event.data)
+      }
+    } catch {}
+
     window.addEventListener('message', handleMessage)
+    window.addEventListener('storage', handleStorage)
     return () => {
       window.removeEventListener('message', handleMessage)
+      window.removeEventListener('storage', handleStorage)
+      if (bc) {
+        try {
+          bc.close()
+        } catch {}
+      }
       if (popupTimerRef.current) {
         clearInterval(popupTimerRef.current)
         popupTimerRef.current = null
@@ -157,6 +205,29 @@ export default function AuthModal({ isOpen, onClose }: AuthModalProps) {
               popupTimerRef.current = null
             }
             popupRef.current = null
+            // Check if popup completed auth right before closing (even if COOP severed window.opener)
+            try {
+              const rawResult = localStorage.getItem('ragraph_oauth_result')
+              if (rawResult) {
+                const parsed = JSON.parse(rawResult)
+                localStorage.removeItem('ragraph_oauth_result')
+                if (parsed?.type === 'RAGRAPH_GOOGLE_AUTH_SUCCESS' && parsed?.payload?.user && parsed?.payload?.access_token) {
+                  setLoading(false)
+                  completeAuthNavigation(
+                    parsed.payload.user,
+                    parsed.payload.access_token,
+                    parsed.payload.refresh_token
+                  )
+                  return
+                }
+              }
+              const stored = getStoredAuth()
+              if (stored && !useSearchStore.getState().user) {
+                setLoading(false)
+                completeAuthNavigation(stored.user, stored.token, stored.refreshToken)
+                return
+              }
+            } catch {}
             setLoading(false)
           }
         }, 300)
