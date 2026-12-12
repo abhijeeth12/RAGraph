@@ -145,6 +145,8 @@ def create_app() -> FastAPI:
     raw_origins = settings.cors_origins_list
     cors_origins = [o for o in raw_origins if o != "*" and "your-frontend" not in o]
     for trusted in [
+        "https://www.studyspacellm.tech",
+        "https://studyspacellm.tech",
         "https://ra-graph.vercel.app",
         "https://ra-graph-git-main-abhijeethchandragi-7852s-projects.vercel.app",
         "http://localhost:3000",
@@ -158,7 +160,7 @@ def create_app() -> FastAPI:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cors_origins,
-        allow_origin_regex=r"https://([a-z0-9-]+\.)*vercel\.app|http://localhost(:\d+)?|http://127\.0\.0\.1(:\d+)?",
+        allow_origin_regex=r"https://([a-z0-9-]+\.)*(vercel\.app|studyspacellm\.tech)|http://localhost(:\d+)?|http://127\.0\.0\.1(:\d+)?",
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],

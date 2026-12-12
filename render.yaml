@@ -50,7 +50,7 @@ services:
       # Example:
       # https://ra-graph.vercel.app,https://ra-graph-*.vercel.app
       - key: CORS_ORIGINS
-        value: https://ra-graph.vercel.app,https://ra-graph-*.vercel.app,http://localhost:3000
+        value: https://www.studyspacellm.tech,https://studyspacellm.tech,https://ra-graph.vercel.app,https://ra-graph-*.vercel.app,http://localhost:3000
 
       # ── Google OAuth2 — set in dashboard ──
       - key: GOOGLE_CLIENT_ID
